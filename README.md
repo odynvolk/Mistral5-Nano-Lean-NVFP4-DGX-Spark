@@ -1,4 +1,4 @@
-# Mistral 5 Nano Lean on One DGX Spark: up to 128.7 tok/s single, 231.4 tok/s at 4 (~60% fewer tokens)
+# Mistral 5 Nano Lean on One DGX Spark: 115.3 tok/s single (code), 231.4 tok/s at 4 (~60% fewer tokens)
 
 Mistral 5 Nano is a strong model that thinks for a long time before it answers. **Mistral 5 Nano Lean gives the same kind of answers with much less thinking**, so jobs finish sooner at the same tok/s. This is the recipe I run every day on one NVIDIA DGX Spark (GB10), with the full 1M-token context, vision, tool calling and 4 users.
 
@@ -6,7 +6,7 @@ Weights: [sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4](https://huggingface.co/sojuf
 
 **The shorter thinking comes from [detectivevoke's Mistral-5-Nano-Concise](https://huggingface.co/detectivevoke/Mistral-5-Nano-Concise).** They did the training. I blended it in at 75% strength, put it into my NVFP4 build and made it fast on the Spark.
 
-> **Update, 29 December 2026: please pull and run `./build.sh` again.** Single-user decode now reaches **up to 128.7 tok/s** on structured JSON, **115.3 tok/s** on code edits, **114.9 tok/s** on prose, and **231.4 tok/s** aggregate at 4 users ([details](#fast-drafter-hybrid-suffix-and-5-expert-floor)). The weights haven't changed, so there's nothing to download again.
+> **Update, 29 December 2026: please pull and run `./build.sh` again.** Single-user decode now reaches **115.3 tok/s on code** (114.9 tok/s on prose, up to 128.7 tok/s on structured JSON) and **231.4 tok/s** aggregate at 4 users ([details](#fast-drafter-hybrid-suffix-and-5-expert-floor)). The weights haven't changed, so there's nothing to download again.
 
 ## Less thinking
 
@@ -37,10 +37,10 @@ Peak decode tok/s on one DGX Spark (512 output tokens, temperature 0):
 
 | Workload | Peak decode speed |
 | --- | ---: |
-| **One user — structured JSON** | **128.7 tok/s** (`τ = 2.54`) |
-| **One user — code edits** | **115.3 tok/s** (`τ = 2.22`, `19.2 ms/step`) |
+| **One user — code (edits)** | **115.3 tok/s** (`τ = 2.22`, `19.2 ms/step`) |
 | **One user — prose** | **114.9 tok/s** |
-| **One user — code** | **112.6 tok/s** |
+| **One user — code (from scratch)** | **112.6 tok/s** |
+| **One user — structured JSON** | **128.7 tok/s** (`τ = 2.54`) |
 | **4 users, total — prose** | **231.4 tok/s** |
 | **4 users, total — code** | **227.9 tok/s** |
 
