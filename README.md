@@ -1,4 +1,4 @@
-# Mistral 5 Nano Lean on One DGX Spark: 115.3 tok/s single (code), 231.4 tok/s at 4 (~60% fewer tokens)
+# Mistral 5 Nano Lean on One DGX Spark: 117.9 tok/s single (code), 243.0 tok/s at 4 (~60% fewer tokens)
 
 Mistral 5 Nano is a strong model that thinks for a long time before it answers. **Mistral 5 Nano Lean gives the same kind of answers with much less thinking**, so jobs finish sooner at the same tok/s. This is the recipe I run every day on one NVIDIA DGX Spark (GB10), with the full 1M-token context, vision, tool calling and 4 users.
 
@@ -6,7 +6,7 @@ Weights: [sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4](https://huggingface.co/sojuf
 
 **The shorter thinking comes from [detectivevoke's Mistral-5-Nano-Concise](https://huggingface.co/detectivevoke/Mistral-5-Nano-Concise).** They did the training. I blended it in at 75% strength, put it into my NVFP4 build and made it fast on the Spark.
 
-> **Update, 29 December 2026: please pull and run `./build.sh` again.** Single-user decode now reaches **115.3 tok/s on code** (114.9 tok/s on prose, up to 128.7 tok/s on structured JSON) and **231.4 tok/s** aggregate at 4 users ([details](#fast-drafter-hybrid-suffix-and-5-expert-floor)). The retrained Lean MTP drafter (`drafter/drafter5.safetensors`, 145 MB) is now published in the Hugging Face repo too—existing users can fetch just that file with `hf download sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4 drafter/drafter5.safetensors --local-dir ~/models/NemoChonk-Nano-95B-A7B-Lean-NVFP4`.
+> **Update, 29 December 2026: please pull and run `./build.sh` again.** Single-user decode now reaches **117.9 tok/s on code** (`18.9 ms/step`, 114.9 tok/s on prose, up to **134.4 tok/s** on structured JSON) and **243.0 tok/s** aggregate at 4 users ([details](#fast-drafter-hybrid-suffix-and-5-expert-floor)). The retrained Lean MTP drafter (`drafter/drafter5.safetensors`, 145 MB) is now published in the Hugging Face repo too—existing users can fetch just that file with `hf download sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4 drafter/drafter5.safetensors --local-dir ~/models/NemoChonk-Nano-95B-A7B-Lean-NVFP4`.
 
 ## Less thinking
 
@@ -37,18 +37,20 @@ Peak decode tok/s on one DGX Spark (512 output tokens, temperature 0):
 
 | Workload | Peak decode speed |
 | --- | ---: |
-| **One user — code (edits)** | **115.3 tok/s** (`τ = 2.22`, `19.2 ms/step`) |
+| **One user — code (edits)** | **117.9 tok/s** (`τ = 2.23`, `18.9 ms/step`) |
 | **One user — prose** | **114.9 tok/s** |
-| **One user — code (from scratch)** | **112.6 tok/s** |
-| **One user — structured JSON** | **128.7 tok/s** (`τ = 2.54`) |
-| **4 users, total — prose** | **231.4 tok/s** |
-| **4 users, total — code** | **227.9 tok/s** |
+| **One user — code (from scratch)** | **112.7 tok/s** |
+| **One user — structured JSON** | **134.4 tok/s** (`τ = 2.61`) |
+| **4 users, total — prose** | **243.0 tok/s** |
+| **4 users, total — code** | **233.6 tok/s** |
 
-Measured on 29 December 2026 ([raw NVFP4 drafter `checks.py bench`](results/bench-mtp-nvfp4-20261229.jsonl), [earlier FP8 drafter](results/bench-mtp-hybrid-20261229.jsonl)). For one user, the first token arrives in about 0.13 s on a short prompt. Everything in this run—the retrained Lean drafter ([`drafter/drafter5.safetensors`](https://huggingface.co/sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4/blob/main/drafter/drafter5.safetensors), 145 MB), the NVFP4 drafter + 32K Lean vocab, the 2-ahead / 1-ahead batch schedule, Hybrid GPU Suffix, and the 5-expert adaptive floor—is now included in this recipe and enabled by default in [`start.sh`](start.sh).
+Measured on 29 December 2026 ([raw `moe4` v2 `checks.py bench`](results/bench-moe4v2-20261229.jsonl), [earlier NVFP4 drafter](results/bench-mtp-nvfp4-20261229.jsonl)). For one user, the first token arrives in about 0.13 s on a short prompt. Everything in this run—the `moe4` v2 kernel, the retrained Lean drafter ([`drafter/drafter5.safetensors`](https://huggingface.co/sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4/blob/main/drafter/drafter5.safetensors), 145 MB), the NVFP4 drafter + 32K Lean vocab, the 2-ahead / 1-ahead batch schedule, Hybrid GPU Suffix, and the 5-expert adaptive floor—is now included in this recipe and enabled by default in [`start.sh`](start.sh).
 
 ### Fast drafter, Hybrid Suffix, and 5-expert floor
 
-Added on 29 December 2026 ([`patches/tuned-drafter.diff`](patches/tuned-drafter.diff), [`patches/mtp-fast-hybrid.diff`](patches/mtp-fast-hybrid.diff), and updated [`start.sh`](start.sh)):
+Added on 29 December 2026 ([`moe4/moe4.cu`](moe4/moe4.cu), [`patches/tuned-drafter.diff`](patches/tuned-drafter.diff), [`patches/mtp-fast-hybrid.diff`](patches/mtp-fast-hybrid.diff), and updated [`start.sh`](start.sh)):
+
+- **Zero-spill `moe4` v2 sparse 4-bit expert kernel (`moe4/moe4.cu`, bit-exact lossless).** Eliminates `float out[P][32]` local-memory stack frames (512–896 B → 128 B, and 0 B / 64 regs for `P=1`) by accumulating active 32-column `W2` groups directly into shared-memory `sum`, and fuses `plan` + `prepare` into a single `192`-thread launch per layer. Bit-exact (`cos = 1.000000`) against v1, pushing 4-user aggregate from `231.4 → 243.0 tok/s` (+5.0%), `code c4` to `233.6 tok/s`, `json_struct` to `134.4 tok/s`, and `code_edit` to `117.9 tok/s` (`18.9 ms/step`).
 
 - **Retrained Lean MTP drafter (`DRAFTER`, 145 MB, lossless).** Fine-tuned on Lean's own generations and published at [`drafter/drafter5.safetensors`](https://huggingface.co/sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4/blob/main/drafter/drafter5.safetensors). Loaded automatically by `start.sh` when present in `MODEL_DIR` (`DRAFTER=""` reverts to the stock drafter).
 
