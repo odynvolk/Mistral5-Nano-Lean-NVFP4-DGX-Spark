@@ -17,6 +17,7 @@ FP8_HEAD=${FP8_HEAD:-1}      # 1 = 8-bit output head (FP32 logits kept), 0 = BF1
 Q2_HEAD=${Q2_HEAD:-1}        # 1 = 2-bit screen + exact FP8 rescore of the head when decoding (needs FP8_HEAD=1)
 B12X=${B12X:-1}              # 1 = b12x MoE kernel for decode steps of 1-8 tokens
 MTP=${MTP:-2}                # draft tokens per step for 1-2 users (drops to 1 at 3-4 users when MTP=2), 0 = off
+DRAFTER=${DRAFTER-$MODEL_DIR/drafter/drafter5.safetensors} # retrained Lean MTP drafter (145 MB in the HF repo), "" = stock drafter
 MTP_NVFP4=${MTP_NVFP4:-1}    # 1 = quantize MTP layer 40 dense linears to NVFP4 (lossless)
 DRAFT_VOCAB=${DRAFT_VOCAB:-1} # 1 = drafter scores the 32K Lean-specific token list in NVFP4 (99.5% coverage, output unchanged)
 DRAFT_HEAD_NVFP4=${DRAFT_HEAD_NVFP4:-1} # 1 = NVFP4 reduced draft head (2.75x faster than 49K FP8, lossless)
@@ -80,6 +81,14 @@ if [[ $MTP != 0 ]]; then
     spec=(--speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":2,\"num_speculative_tokens_per_batch_size\":[[1,2,2],[3,$SEQS,1]],\"draft_sample_method\":\"$DRAFT_SAMPLING\"}")
   else
     spec=(--speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":$MTP,\"draft_sample_method\":\"$DRAFT_SAMPLING\"}")
+  fi
+  if [[ -n $DRAFTER ]]; then
+    if [[ -f $DRAFTER ]]; then
+      extra+=(-v "$DRAFTER:/drafter/drafter.safetensors:ro" -e NEMO_DRAFTER=/drafter/drafter.safetensors)
+    else
+      echo "note: retrained drafter not found at $DRAFTER (using stock drafter)." >&2
+      echo "      fetch it (145 MB): hf download sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4 drafter/drafter5.safetensors --local-dir \"$MODEL_DIR\"" >&2
+    fi
   fi
   if [[ $DRAFT_VOCAB == 1 ]]; then
     extra+=(-e NEMO_DRAFT_VOCAB=/tuning/draft-vocab-lean32k.json -e NEMO_FAST_DRAFT_SAMPLE="$FAST_DRAFT_SAMPLE" -e NEMO_DRAFT_HEAD_NVFP4="$DRAFT_HEAD_NVFP4" -e NEMO_DRAFT_HEAD_AMAX=32.0)

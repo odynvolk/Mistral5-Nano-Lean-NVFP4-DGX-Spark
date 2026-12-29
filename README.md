@@ -6,7 +6,7 @@ Weights: [sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4](https://huggingface.co/sojuf
 
 **The shorter thinking comes from [detectivevoke's Mistral-5-Nano-Concise](https://huggingface.co/detectivevoke/Mistral-5-Nano-Concise).** They did the training. I blended it in at 75% strength, put it into my NVFP4 build and made it fast on the Spark.
 
-> **Update, 29 December 2026: please pull and run `./build.sh` again.** Single-user decode now reaches **115.3 tok/s on code** (114.9 tok/s on prose, up to 128.7 tok/s on structured JSON) and **231.4 tok/s** aggregate at 4 users ([details](#fast-drafter-hybrid-suffix-and-5-expert-floor)). The weights haven't changed, so there's nothing to download again.
+> **Update, 29 December 2026: please pull and run `./build.sh` again.** Single-user decode now reaches **115.3 tok/s on code** (114.9 tok/s on prose, up to 128.7 tok/s on structured JSON) and **231.4 tok/s** aggregate at 4 users ([details](#fast-drafter-hybrid-suffix-and-5-expert-floor)). The retrained Lean MTP drafter (`drafter/drafter5.safetensors`, 145 MB) is now published in the Hugging Face repo too—existing users can fetch just that file with `hf download sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4 drafter/drafter5.safetensors --local-dir ~/models/NemoChonk-Nano-95B-A7B-Lean-NVFP4`.
 
 ## Less thinking
 
@@ -44,11 +44,13 @@ Peak decode tok/s on one DGX Spark (512 output tokens, temperature 0):
 | **4 users, total — prose** | **231.4 tok/s** |
 | **4 users, total — code** | **227.9 tok/s** |
 
-Measured on 29 December 2026 ([raw NVFP4 drafter `checks.py bench`](results/bench-mtp-nvfp4-20261229.jsonl), [earlier FP8 drafter](results/bench-mtp-hybrid-20261229.jsonl)). For one user, the first token arrives in about 0.13 s on a short prompt. My server also runs a retrained Lean drafter alongside these engine patches; the recipe includes all engine patches, the NVFP4 drafter + 32K Lean vocab, the 2-ahead / 1-ahead batch schedule, Hybrid GPU Suffix, and the 5-expert adaptive floor.
+Measured on 29 December 2026 ([raw NVFP4 drafter `checks.py bench`](results/bench-mtp-nvfp4-20261229.jsonl), [earlier FP8 drafter](results/bench-mtp-hybrid-20261229.jsonl)). For one user, the first token arrives in about 0.13 s on a short prompt. Everything in this run—the retrained Lean drafter ([`drafter/drafter5.safetensors`](https://huggingface.co/sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4/blob/main/drafter/drafter5.safetensors), 145 MB), the NVFP4 drafter + 32K Lean vocab, the 2-ahead / 1-ahead batch schedule, Hybrid GPU Suffix, and the 5-expert adaptive floor—is now included in this recipe and enabled by default in [`start.sh`](start.sh).
 
 ### Fast drafter, Hybrid Suffix, and 5-expert floor
 
-Added on 29 December 2026 ([`patches/mtp-fast-hybrid.diff`](patches/mtp-fast-hybrid.diff) and updated [`start.sh`](start.sh)):
+Added on 29 December 2026 ([`patches/tuned-drafter.diff`](patches/tuned-drafter.diff), [`patches/mtp-fast-hybrid.diff`](patches/mtp-fast-hybrid.diff), and updated [`start.sh`](start.sh)):
+
+- **Retrained Lean MTP drafter (`DRAFTER`, 145 MB, lossless).** Fine-tuned on Lean's own generations and published at [`drafter/drafter5.safetensors`](https://huggingface.co/sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4/blob/main/drafter/drafter5.safetensors). Loaded automatically by `start.sh` when present in `MODEL_DIR` (`DRAFTER=""` reverts to the stock drafter).
 
 - **NVFP4 MTP layer 40 + NVFP4 32K Lean draft head (`NEMO_MTP_NVFP4=1`, `NEMO_DRAFT_HEAD_NVFP4=1`, lossless).** Quantizes all 7 MTP layer 40 dense linears (`eagle_linear`, `qkv_proj`, `o_proj`, `routed_expert_{down,up}_proj`, `shared_experts.{w1,w2}`) and the reduced draft LM head from FP8 to NVFP4 (`cos = 0.9907`), paired with a Lean-specific 32,768-token draft vocab ([`tuning/draft-vocab-lean32k.json`](tuning/draft-vocab-lean32k.json), 99.53% coverage of 2.75M Lean output tokens vs. 97.86% for the old 49K list). Cuts draft-head latency from `663 µs` to `241 µs` per draft step (`2.75×` faster) and shaves **`1.39 ms/step`** (`20.61 ms → 19.22 ms`, **+7.1%** lossless on identical `τ = 2.216`).
 - **Sparse 4-bit experts on the MTP drafter (`NEMO_MOE4_MTP=1`, lossless).** Attaches `model.layers.40.mlp.experts` to `nemo_moe4` instead of dense `B12xMoEWrapper` (passes self-check at **0.9969 cosine**).
@@ -140,6 +142,7 @@ Everything else is the same engine: my sparse 4-bit expert kernel, an NVFP4 trun
 | `CONTEXT` | `1048576` | longest prompt plus answer |
 | `SEQS` | `4` | users at the same time |
 | `DRAFT_VOCAB` | `1` | 32K Lean drafter list in NVFP4 with fast subset sampling, `0` = full vocabulary |
+| `DRAFTER` | `$MODEL_DIR/drafter/drafter5.safetensors` | retrained Lean MTP drafter (145 MB), `""` = stock drafter |
 | `MTP_NVFP4` | `1` | quantize MTP layer 40 dense linears to NVFP4, `0` = FP8 |
 | `SUFFIX_HYBRID` | `1` | GPU Suffix speculator for greedy (`temp=0`) rows at 1–2 users, `0` = off |
 | `MTP` | `2` | 2 words ahead for 1–2 users, 1 for 3–4 users; `0` = off |
