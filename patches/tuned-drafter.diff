@@ -1,18 +1,20 @@
-diff --git a/vllm/models/mistral/mistral_large5/nvidia/mtp.py b/vllm/models/mistral/mistral_large5/nvidia/mtp.py
 --- a/vllm/models/mistral/mistral_large5/nvidia/mtp.py
 +++ b/vllm/models/mistral/mistral_large5/nvidia/mtp.py
-@@ -6,6 +6,7 @@ import copy
- from collections.abc import Iterable
+@@ -7,6 +7,8 @@
  from typing import ClassVar
  
-+import os
  import regex as re
- 
++import os
++
  import torch
-@@ -52,6 +53,24 @@ from vllm.platforms import current_platform
+ from torch import nn
+ from transformers import PreTrainedConfig
+@@ -50,6 +52,25 @@
+ from vllm.platforms import current_platform
+ 
  _MTP_LAYER_WEIGHT = re.compile(r"^mtp_layers\.(\d+)\.(.+)$")
- 
- 
++
++
 +def _tuned_drafter(weights):
 +    """Swap in fine-tuned drafter tensors (same names, shapes and dtypes) from the file in NEMO_DRAFTER."""
 +    path = os.environ.get("NEMO_DRAFTER")
@@ -30,12 +32,10 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/mtp.py b/vllm/models/mist
 +        yield name, tensor
 +    assert not tuned, f"unused drafter tensors: {sorted(tuned)}"
 +    print(f"[drafter] fine-tuned weights loaded from {path}", flush=True)
-+
-+
+ 
+ 
  def map_ml5_mtp_weight_name(
-     raw_name: str,
-     layer_offset: int,
-@@ -486,6 +505,7 @@ class MistralLarge5MTP(nn.Module):
+@@ -484,6 +505,7 @@
                  (name, w) for name, w in weights if self.is_checkpoint_tensor_used(name)
              )
          latent_shortcut = bool(getattr(self.config, "latent_moe_shortcut", False))

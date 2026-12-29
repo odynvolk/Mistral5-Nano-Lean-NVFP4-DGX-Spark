@@ -36,7 +36,7 @@ SEQS=${SEQS:-4}
 CHAT_CACHE=${CHAT_CACHE:-1}  # 1 = keep resume points in long chats, so the next agent step reads only what is new
 q2_file="$STATE_DIR/q2-head-g64-v1.pt"
 extra=(-e NEMO_B12X_DECODE="$B12X")
-if [[ $SPARSE_EXPERTS == 1 ]]; then extra+=(-e NEMO_MOE4=1 -e "NEMO_MOE4_MTP=${NEMO_MOE4_MTP-1}" -e "NEMO_MTP_NVFP4=$MTP_NVFP4" -e NEMO_KEEP_ROWS="$KEEP_ROWS" -e NEMO_MEMORY_CAP="$(awk "BEGIN{print $MEMORY + 0.04}")" -e NEMO_OVERLAP="$OVERLAP" -e NEMO_OVERLAP_PRIORITY=experts); fi
+if [[ $SPARSE_EXPERTS == 1 ]]; then extra+=(-e NEMO_MOE4=1 -e "NEMO_MOE4_MTP=${NEMO_MOE4_MTP-1}" -e "NEMO_MTP_NVFP4=$MTP_NVFP4" -e NEMO_KEEP_ROWS="$KEEP_ROWS" -e NEMO_MEMORY_CAP="$(awk "BEGIN{print $MEMORY + 0.08}")" -e NEMO_OVERLAP="$OVERLAP" -e NEMO_OVERLAP_PRIORITY=experts); fi
 case $TRUNK in   # the list says which trunk linears run in NVFP4; mounted so changing it needs no rebuild
   nvfp4) fp4_list=fp4-modules.json ;;
   mixed) fp4_list=fp4-modules-mixed.json; TRUNK=nvfp4 ;;
