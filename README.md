@@ -165,6 +165,7 @@ The rest are at the top of [`start.sh`](start.sh).
 - **[Mistral AI](https://mistral.ai)**, with NVIDIA, for Mistral 5 Nano and the [vLLM fork](https://github.com/mistral/Mistral5-NemoChonk-Preview).
 - **[0x666c6f](https://github.com/0x666c6f/Mistral5-NemoChonk-Preview)** for the GDP kernels, parser cache and adaptive expert count.
 - **[gitbisector](https://github.com/gitbisector)** for finding the drafter bug first and [fixing it in vLLM](https://github.com/vllm-project/vllm/pull/75718).
+- **[pos-ei-don](https://github.com/pos-ei-don)** for extending the sparse 4-bit expert kernel to 16 tokens per step (8 users) in [Mistral5-NemoChonk-Nano-NVFP4-DGX-Spark#3](https://github.com/sojufx/Mistral5-NemoChonk-Nano-NVFP4-DGX-Spark/pull/3).
 - [vLLM](https://github.com/vllm-project/vllm), [FlashInfer](https://github.com/flashinfer-ai/flashinfer), [flash-linear-attention](https://github.com/fla-org/flash-linear-attention) and [Triton](https://github.com/triton-lang/triton).
 
 My patches and scripts are Apache-2.0 ([`LICENSE`](LICENSE)); third-party notices are in [`NOTICE`](NOTICE). The weights are under the Mistral 5 Ecosystem Open-Weight License. "Model as a Service" businesses, and companies with more than $1B in revenue, need a separate agreement with Mistral.
