@@ -35,6 +35,6 @@ RUN dest="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/
  && mkdir -p "$dest" && cp /tmp/moe4/__init__.py "$dest/" \
  && "$CUDA_HOME/bin/nvcc" -gencode arch=compute_121a,code=sm_121a -O3 -std=c++17 -shared -Xcompiler -fPIC,-w /tmp/moe4/moe4.cu -o "$dest/libnemo_moe4.so" \
  && rm -rf /tmp/moe4
-COPY tuning/fp4-modules.json tuning/draft-vocab-lean.json /tuning/
+COPY tuning/fp4-modules.json tuning/draft-vocab-lean.json tuning/draft-vocab-lean32k.json /tuning/
 WORKDIR /engine
 ENTRYPOINT ["python", "-m", "vllm.entrypoints.cli.main"]

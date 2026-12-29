@@ -15,6 +15,42 @@
              from nemo_moe4 import attach
  
              attach(self, layer)
+@@ -274,6 +280,17 @@
+         return logits if bias is None else logits + bias.to(dtype)
+ 
+ 
++MTP_NVFP4_AMAX = {
++    "model.eagle_linear": 32.0,
++    "model.layers.40.self_attn.qkv_proj": 16.0,
++    "model.layers.40.self_attn.o_proj": 64.0,
++    "model.layers.40.mlp.routed_expert_down_proj": 32.0,
++    "model.layers.40.mlp.routed_expert_up_proj": 80.0,
++    "model.layers.40.mlp.shared_experts.w1": 40.0,
++    "model.layers.40.mlp.shared_experts.w2": 256.0,
++}
++
++
+ class MistralNvfp4RoutedExpertsConfig(QuantizationConfig):
+     def __init__(self, fp8_trunk: bool = True) -> None:
+         super().__init__()
+@@ -281,6 +298,7 @@
+         self.fp8_head = os.environ.get("NEMO_FP8_HEAD", "1") == "1"
+         self.trunk = os.environ.get("NEMO_TRUNK", "fp8" if fp8_trunk else "bf16")
+         self.calibrate = os.environ.get("NEMO_CALIBRATE") == "1"
++        self.mtp_nvfp4 = os.environ.get("NEMO_MTP_NVFP4") == "1"
+         self.fp4_modules = (
+             json.loads(Path("/tuning/fp4-modules.json").read_text())
+             if self.trunk == "nvfp4" else {}
+@@ -321,6 +339,9 @@
+             ):
+                 if prefix in self.fp4_modules:
+                     return MistralNvfp4Linear(self.fp4_modules[prefix])
++                if self.mtp_nvfp4 and prefix in MTP_NVFP4_AMAX:
++                    print(f"[mtp-nvfp4] quantizing {prefix} (amax={MTP_NVFP4_AMAX[prefix]})", flush=True)
++                    return MistralNvfp4Linear(MTP_NVFP4_AMAX[prefix])
+                 if self.calibrate and TEXT_LAYER.search(prefix) and ".indexer." not in prefix:
+                     return CalibratingFp8Linear(prefix)
+                 return Fp8PtpcOnlineLinearMethod()
 --- a/vllm/v1/worker/gpu/spec_decode/mtp/speculator.py
 +++ b/vllm/v1/worker/gpu/spec_decode/mtp/speculator.py
 @@ -6,14 +6,24 @@
@@ -94,7 +130,77 @@
  class ReducedDraftHead(nn.Module):
      @torch.no_grad()
      def __init__(self, model: nn.Module, path: str) -> None:
-@@ -77,6 +131,52 @@
+@@ -52,6 +106,55 @@
+             raise ValueError("Invalid NEMO_DRAFT_VOCAB IDs or incompatible FP8 weights")
+         ids = torch.tensor(sorted(ids), dtype=torch.long, device=head.weight.device)
+         self.register_buffer("token_ids", ids, persistent=False)
++        self.nvfp4_kernel = None
++        if os.environ.get("NEMO_DRAFT_HEAD_NVFP4") == "1" and len(ids) % 32 == 0:
++            from vllm.model_executor.kernels.linear.nvfp4.flashinfer import (
++                FlashInferCutlassNvFp4LinearKernel,
++                NvFp4LinearLayerConfig,
++            )
++            from vllm.model_executor.layers.quantization.online.nvfp4 import (
++                _quantize_nvfp4,
++            )
++
++            w_fp8 = head.weight.detach().t().view(torch.uint8).index_select(0, ids).view(head.weight.dtype)
++            s_fp8 = head.weight_scale.detach().reshape(-1).index_select(0, ids).unsqueeze(1)
++            w_bf16 = (w_fp8.to(torch.float32) * s_fp8.to(torch.float32)).to(torch.bfloat16).contiguous()
++            del w_fp8, s_fp8
++            amax = w_bf16.abs().amax().float()
++            packed, scales, wscale = _quantize_nvfp4(w_bf16, amax)
++            act_amax = float(os.environ.get("NEMO_DRAFT_HEAD_AMAX", "32.0"))
++            input_scale = torch.tensor(
++                max(act_amax, 1e-6) / 2688.0,
++                dtype=torch.float32,
++                device=w_bf16.device,
++            )
++            self.output_size_per_partition = len(ids)
++            self.weight = nn.Parameter(packed, requires_grad=False)
++            self.weight_scale = nn.Parameter(scales, requires_grad=False)
++            self.input_global_scale_inv = nn.Parameter(
++                input_scale.reciprocal(), requires_grad=False
++            )
++            self.alpha = nn.Parameter(input_scale * wscale, requires_grad=False)
++            self.nvfp4_kernel = FlashInferCutlassNvFp4LinearKernel(
++                NvFp4LinearLayerConfig()
++            )
++            self.nvfp4_kernel.process_weights_after_loading(self)
++            # Quick numerical self-check against exact BF16 dequantized subset.
++            x_chk = torch.randn(2, w_bf16.shape[1], dtype=torch.bfloat16, device=w_bf16.device)
++            y_nv = self.nvfp4_kernel.apply_weights(self, x_chk, None).float()
++            y_ref = (x_chk @ w_bf16.t()).float()
++            cos = torch.cosine_similarity(y_nv, y_ref, dim=-1).min().item()
++            del w_bf16, x_chk, y_nv, y_ref
++            torch.cuda.empty_cache()
++            self.tp_size = 1
++            logger.info(
++                "Enabled reduced NVFP4 MTP head: %d/%d tokens (amax=%.1f, cos=%.4f)",
++                len(ids),
++                self.vocab_size,
++                act_amax,
++                cos,
++            )
++            return
+         weight = head.weight.detach().t().view(torch.uint8).index_select(0, ids)
+         self.register_buffer("weight", weight.contiguous().view(head.weight.dtype).t(), persistent=False)
+         self.register_buffer("weight_scale", head.weight_scale.detach().index_select(0, ids).contiguous(), persistent=False)
+@@ -66,6 +169,13 @@
+         logger.info("Enabled reduced FP8 MTP head: %d/%d tokens", len(ids), self.vocab_size)
+ 
+     def subset_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
++        if self.nvfp4_kernel is not None:
++            logits = self.nvfp4_kernel.apply_weights(self, hidden_states, None)
++            if self.processor.scale != 1.0:
++                logits = logits * self.processor.scale
++            if self.processor.soft_cap is not None:
++                logits = self.processor.soft_cap * torch.tanh(logits / self.processor.soft_cap)
++            return logits
+         return self.processor(self, hidden_states)
+ 
+     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+@@ -77,6 +187,52 @@
  class MTPSpeculator(TargetDependentARSpeculator):
      share_mtp_topk_indices: bool = False
      reduced_head: ReducedDraftHead | None = None
@@ -147,7 +253,7 @@
  
      def load_draft_model(
          self,
-@@ -113,6 +213,13 @@
+@@ -113,6 +269,13 @@
              return self.reduced_head(hidden_states)
          return super().compute_draft_logits(hidden_states, spec_step_idx)
  
@@ -161,7 +267,7 @@
      def sample_draft(
          self,
          hidden_states: torch.Tensor,
-@@ -125,14 +232,165 @@
+@@ -125,14 +288,165 @@
          spec_step_idx: int = 0,
          num_steps: int = 1,
      ) -> torch.Tensor:
