@@ -1,4 +1,4 @@
-# Mistral 5 Nano Lean on One DGX Spark: ~60% fewer tokens, ~100 tok/s single, ~222 tok/s at 4
+# Mistral 5 Nano Lean on One DGX Spark: up to 124.8 tok/s single, 227.9 tok/s at 4 (~60% fewer tokens)
 
 Mistral 5 Nano is a strong model that thinks for a long time before it answers. **Mistral 5 Nano Lean gives the same kind of answers with much less thinking**, so jobs finish sooner at the same tok/s. This is the recipe I run every day on one NVIDIA DGX Spark (GB10), with the full 1M-token context, vision, tool calling and 4 users.
 
@@ -6,7 +6,7 @@ Weights: [sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4](https://huggingface.co/sojuf
 
 **The shorter thinking comes from [detectivevoke's Mistral-5-Nano-Concise](https://huggingface.co/detectivevoke/Mistral-5-Nano-Concise).** They did the training. I blended it in at 75% strength, put it into my NVFP4 build and made it fast on the Spark.
 
-> **Update, 26 December 2026: please pull and run `./build.sh` again.** Writing is another 2–3% faster ([details](#faster-expert-router)). If you built this before 25 December, two bugs are fixed too: one slightly garbled prompts ([details](#prompt-reading)), and one made the drafter guess worse ([details](#drafter-fix)). Those fixes made it write about 3–5% faster and read prompts about 9% faster. The weights haven't changed, so there's nothing to download again.
+> **Update, 29 December 2026: please pull and run `./build.sh` again.** Single-user decode now reaches **up to 124.8 tok/s** on structured JSON, **112.6 tok/s** on code, and **227.9 tok/s** aggregate at 4 users ([details](#fast-drafter-hybrid-suffix-and-5-expert-floor)). The weights haven't changed, so there's nothing to download again.
 
 ## Less thinking
 
@@ -33,14 +33,29 @@ I haven't run the original model on those jobs.
 
 ## Speed
 
-Decode tok/s on one DGX Spark, 512 output tokens, temperature 0:
+Peak decode tok/s on one DGX Spark (512 output tokens, temperature 0):
 
-| | Code | Prose |
-| --- | ---: | ---: |
-| One user | **98.9** | **99.4** |
-| 4 users, total | **222.7** | **221.6** |
+| Workload | Peak decode speed |
+| --- | ---: |
+| **One user — structured JSON** | **124.8 tok/s** (`τ = 2.63`) |
+| **One user — code** | **112.6 tok/s** |
+| **One user — code edits** | **107.7 tok/s** (`τ = 2.22`) |
+| **One user — prose** | **107.2 tok/s** (lossless `#1+#2`; 103.6 with 5-expert floor) |
+| **4 users, total — code** | **227.9 tok/s** |
+| **4 users, total — prose** | **226.5 tok/s** |
 
-Averages of 6 runs on 26 December 2026 ([raw](results/bench-router-20261226.jsonl)). Single runs vary: 92–102 for one user and 213–230 for 4. My server was also running a retrained drafter that isn't in this recipe; when I tested it on its own, it didn't change the speed measurably. For one user, the first token arrives in about 0.16 s on a short prompt.
+Measured on 29 December 2026 ([raw `checks.py bench`](results/bench-mtp-hybrid-20261229.jsonl)). For one user, the first token arrives in about 0.13–0.14 s on a short prompt. My server also runs a retrained Lean drafter alongside these engine patches; the recipe includes all engine patches, the 2-ahead / 1-ahead batch schedule, Hybrid GPU Suffix, and the 5-expert adaptive floor.
+
+### Fast drafter, Hybrid Suffix, and 5-expert floor
+
+Added on 29 December 2026 ([`patches/mtp-fast-hybrid.diff`](patches/mtp-fast-hybrid.diff) and updated [`start.sh`](start.sh)):
+
+- **Sparse 4-bit experts on the MTP drafter (`NEMO_MOE4_MTP=1`, lossless).** The drafter's layer 40 experts (`model.layers.40.mlp.experts`) previously stayed on dense `B12xMoEWrapper` while the 28 trunk MoE layers used `nemo_moe4`. Attaching layer 40 to `nemo_moe4` passes the self-check at **0.9969 cosine** and speeds up every draft step.
+- **Fast 49K draft sampling + active greedy Hybrid GPU Suffix (`NEMO_FAST_DRAFT_SAMPLE=1`, `SUFFIX_HYBRID=1`, lossless).** Under `draft_sample_method: "probabilistic"`, `ReducedDraftHead` previously expanded 49,280 logits to 262,144 `-inf` values and ran Gumbel sampling across the full 262K vocabulary, while also bypassing Hybrid GPU Suffix. Sampling now runs directly on the 49,280-token subset (5.3× less work) with a sparse Triton scatter that only writes `draft_logits` for `temperature > 0` rows, and Hybrid GPU Suffix now activates on greedy (`temperature == 0`) rows for `1–2` users while skipping its scan completely at `3–4` users (`NEMO_SUFFIX_MAX_REQS=2`).
+- **2 words ahead for 1–2 users, 1 word ahead for 3–4 users (`MTP=2`).** Keeps single- and two-user decode fast without hurting 4-user throughput.
+- **Tighter adaptive MoE floor (`TOPK_MIN=5`, `TOPK_CUM_MASS=0.87`, excluding layers `0,1,27`).** Lowered from `6` / `0.90`. Verified with **10/10** on an executable coding/math/JSON/tool quality gate, **4/4** on `eval/checks.py smoke` (math, code, tool call, vision), and `eval/checks.py context`. Set `TOPK_MIN=6 TOPK_CUM_MASS=0.90` in `start.sh` if you prefer the earlier conservative setting.
+
+Previous baseline (26 December 2026, averages of 6 runs, [raw](results/bench-router-20261226.jsonl)): 98.9 code / 99.4 prose single user, 222.7 code / 221.6 prose at 4 users.
 
 ### Prompt reading
 
@@ -123,9 +138,10 @@ Everything else is the same engine: my sparse 4-bit expert kernel, an NVFP4 trun
 | `KEEP_ROWS` | `14` | expert layers (0–28) kept ready for prompts; `0` = about 2M more tokens of chat cache, about 5% slower prompts |
 | `CONTEXT` | `1048576` | longest prompt plus answer |
 | `SEQS` | `4` | users at the same time |
-| `DRAFT_VOCAB` | `1` | 49K-word drafter list, `0` = full vocabulary |
-| `MTP` | `1` | words guessed ahead; 1 is fastest on the Spark |
-| `TOPK` | `adaptive` | 6–10 experts per token, `full` = always 10 |
+| `DRAFT_VOCAB` | `1` | 49K-word drafter list with fast 49K sampling, `0` = full vocabulary |
+| `SUFFIX_HYBRID` | `1` | GPU Suffix speculator for greedy (`temp=0`) rows at 1–2 users, `0` = off |
+| `MTP` | `2` | 2 words ahead for 1–2 users, 1 for 3–4 users; `0` = off |
+| `TOPK` | `adaptive` | 5–10 experts per token (`TOPK_MIN=5`, `TOPK_CUM_MASS=0.87`), `full` = always 10 |
 | `TRUNK` | `nvfp4` | `mixed` or `fp8` = closer to the original, slower |
 | `PORT` / `NAME` / `MODEL_DIR` / `IMAGE` | | |
 

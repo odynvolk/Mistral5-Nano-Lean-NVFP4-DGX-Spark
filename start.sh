@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Serves Mistral 5 Nano Lean from my NVFP4 checkpoint on one DGX Spark.
-# Defaults = my production setup: my sparse 4-bit expert kernel running beside the rest of the layer, NVFP4 trunk, FP8 output head with 2-bit screen, b12x decode MoE,
-# FlashInfer autotune, MTP depth 1 with a 49K-vocab drafter head and sampled drafts, fused GDP kernels and adaptive top-k experts, 1M context, 4 users.
+# Defaults = my production setup: my sparse 4-bit expert kernel (trunk + MTP layer 40) running beside the rest of the layer, NVFP4 trunk, FP8 output head with 2-bit screen, b12x decode MoE,
+# FlashInfer autotune, MTP depth 2 for 1-2 users / 1 for 3-4 users with fast 49K-vocab draft sampling + greedy Hybrid GPU Suffix, fused GDP kernels and adaptive top-k experts (5-10, 87% mass), 1M context, 4 users.
 set -euo pipefail
 cd "$(dirname "$0")"
 MODEL_DIR=${MODEL_DIR:-$HOME/models/NemoChonk-Nano-95B-A7B-Lean-NVFP4}
@@ -16,12 +16,16 @@ TRUNK=${TRUNK:-nvfp4}        # nvfp4 (fastest) | mixed (ten blocks stay FP8) | f
 FP8_HEAD=${FP8_HEAD:-1}      # 1 = 8-bit output head (FP32 logits kept), 0 = BF16 head
 Q2_HEAD=${Q2_HEAD:-1}        # 1 = 2-bit screen + exact FP8 rescore of the head when decoding (needs FP8_HEAD=1)
 B12X=${B12X:-1}              # 1 = b12x MoE kernel for decode steps of 1-8 tokens
-MTP=${MTP:-1}                # draft tokens per step; 1 is fastest on GB10, 0 = off
+MTP=${MTP:-2}                # draft tokens per step for 1-2 users (drops to 1 at 3-4 users when MTP=2), 0 = off
 DRAFT_VOCAB=${DRAFT_VOCAB:-1} # 1 = drafter scores only the 49K most used tokens (output unchanged)
 DRAFT_SAMPLING=${DRAFT_SAMPLING:-probabilistic} # probabilistic = sample the draft token, greedy = always its top token
+FAST_DRAFT_SAMPLE=${FAST_DRAFT_SAMPLE:-1} # 1 = run Gumbel sampling on the 49K subset and scatter stochastic logits sparsely
+SUFFIX_HYBRID=${SUFFIX_HYBRID:-1} # 1 = GPU Suffix speculator overrides greedy (temp=0) drafts when a strong match is found (num_reqs <= 2)
 AUTOTUNE=${AUTOTUNE:-1}      # 1 = time FlashInfer's kernel variants at first start and keep the fastest
 GDP_FAST=${GDP_FAST:-1}      # 1 = fused GDP decode/prefill kernels, parser cache, MTP prefill row skip
-TOPK=${TOPK:-adaptive}       # adaptive = 6-10 experts per token (90% of routing weight), full = always 10
+TOPK=${TOPK:-adaptive}       # adaptive = 5-10 experts per token (87% of routing weight), full = always 10
+TOPK_MIN=${TOPK_MIN:-5}
+TOPK_CUM_MASS=${TOPK_CUM_MASS:-0.87}
 CONTEXT=${CONTEXT:-1048576}
 MEMORY=${MEMORY:-0.75}
 PREFILL_CHUNK=${PREFILL_CHUNK:-8192} # prompt tokens per step
@@ -29,7 +33,7 @@ SEQS=${SEQS:-4}
 CHAT_CACHE=${CHAT_CACHE:-1}  # 1 = keep resume points in long chats, so the next agent step reads only what is new
 q2_file="$STATE_DIR/q2-head-g64-v1.pt"
 extra=(-e NEMO_B12X_DECODE="$B12X")
-if [[ $SPARSE_EXPERTS == 1 ]]; then extra+=(-e NEMO_MOE4=1 -e NEMO_KEEP_ROWS="$KEEP_ROWS" -e NEMO_MEMORY_CAP="$(awk "BEGIN{print $MEMORY + 0.04}")" -e NEMO_OVERLAP="$OVERLAP" -e NEMO_OVERLAP_PRIORITY=experts); fi
+if [[ $SPARSE_EXPERTS == 1 ]]; then extra+=(-e NEMO_MOE4=1 -e "NEMO_MOE4_MTP=${NEMO_MOE4_MTP-1}" -e NEMO_KEEP_ROWS="$KEEP_ROWS" -e NEMO_MEMORY_CAP="$(awk "BEGIN{print $MEMORY + 0.04}")" -e NEMO_OVERLAP="$OVERLAP" -e NEMO_OVERLAP_PRIORITY=experts); fi
 case $TRUNK in   # the list says which trunk linears run in NVFP4; mounted so changing it needs no rebuild
   nvfp4) fp4_list=fp4-modules.json ;;
   mixed) fp4_list=fp4-modules-mixed.json; TRUNK=nvfp4 ;;
@@ -53,7 +57,7 @@ if [[ $GDP_FAST == 1 ]]; then
           -e VLLM_ML5_GDP_PREFILL_CONV_PACK=1 -e VLLM_PARSER_DROP_INFO_CACHE=1 -e VLLM_ML5_MTP_SLICE_ROWS=1)
 fi
 if [[ $TOPK == adaptive ]]; then
-  extra+=(-e VLLM_ML5_MOE_ADAPTIVE_TOPK=1 -e VLLM_ML5_MOE_TOPK_MIN=6 -e VLLM_ML5_MOE_TOPK_CUM_MASS=0.90
+  extra+=(-e VLLM_ML5_MOE_ADAPTIVE_TOPK=1 -e VLLM_ML5_MOE_TOPK_MIN="$TOPK_MIN" -e VLLM_ML5_MOE_TOPK_CUM_MASS="$TOPK_CUM_MASS"
           -e VLLM_ML5_MOE_ADAPTIVE_EXCLUDE_LAYERS=0,1,27)
 fi
 tune=()
@@ -70,8 +74,17 @@ cache=()
 if [[ $CHAT_CACHE == 1 ]]; then cache=(--prefix-cache-retention-interval None --prefix-match-unit 64 --enable-mamba-shared-prefix-checkpoint); fi
 spec=()
 if [[ $MTP != 0 ]]; then
-  spec=(--speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":$MTP,\"draft_sample_method\":\"$DRAFT_SAMPLING\"}")
-  if [[ $DRAFT_VOCAB == 1 ]]; then extra+=(-e NEMO_DRAFT_VOCAB=/tuning/draft-vocab-lean.json); fi
+  if [[ $MTP == 2 && $SEQS -gt 2 ]]; then
+    spec=(--speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":2,\"num_speculative_tokens_per_batch_size\":[[1,2,2],[3,$SEQS,1]],\"draft_sample_method\":\"$DRAFT_SAMPLING\"}")
+  else
+    spec=(--speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":$MTP,\"draft_sample_method\":\"$DRAFT_SAMPLING\"}")
+  fi
+  if [[ $DRAFT_VOCAB == 1 ]]; then
+    extra+=(-e NEMO_DRAFT_VOCAB=/tuning/draft-vocab-lean.json -e NEMO_FAST_DRAFT_SAMPLE="$FAST_DRAFT_SAMPLE")
+  fi
+  if [[ $SUFFIX_HYBRID == 1 ]]; then
+    extra+=(-e NEMO_SUFFIX_HYBRID=1 -e NEMO_SUFFIX_LOCAL_MIN_BUCKET=3 -e NEMO_SUFFIX_CORPUS_MIN_BUCKET=5 -e NEMO_SUFFIX_MAX_REQS=2)
+  fi
 fi
 docker run -d --name "$NAME" --restart unless-stopped --gpus all --ipc host --oom-score-adj 900 \
   -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
