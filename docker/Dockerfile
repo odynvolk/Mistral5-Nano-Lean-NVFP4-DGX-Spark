@@ -35,6 +35,16 @@ RUN dest="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/
  && mkdir -p "$dest" && cp /tmp/moe4/__init__.py "$dest/" \
  && "$CUDA_HOME/bin/nvcc" -gencode arch=compute_121a,code=sm_121a -O3 -std=c++17 -shared -Xcompiler -fPIC,-w /tmp/moe4/moe4.cu -o "$dest/libnemo_moe4.so" \
  && rm -rf /tmp/moe4
+# Custom sm_121a GDP decode recurrence + RMSNormGated, sparse column-major NVFP4 w2, and non-overlapped dense NVFP4 GEMV.
+COPY gdp_cuda /tmp/gdp_cuda
+COPY sparse_w2 /tmp/sparse_w2
+COPY dense_nvfp4 /tmp/dense_nvfp4
+RUN purelib="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" \
+ && mkdir -p "$purelib/nemo_gdp_cuda" "$purelib/nemo_sparse_w2" "$purelib/nemo_dense_nvfp4" \
+ && "$CUDA_HOME/bin/nvcc" -gencode arch=compute_121a,code=sm_121a -O3 -std=c++17 -shared -Xcompiler -fPIC,-w /tmp/gdp_cuda/nemo_gdp_cuda.cu -o "$purelib/nemo_gdp_cuda/libnemo_gdp_cuda.so" \
+ && "$CUDA_HOME/bin/nvcc" -gencode arch=compute_121a,code=sm_121a -O3 -std=c++17 -shared -Xcompiler -fPIC,-w /tmp/sparse_w2/sparse_w2.cu -o "$purelib/nemo_sparse_w2/libsparse_w2.so" \
+ && "$CUDA_HOME/bin/nvcc" -gencode arch=compute_121a,code=sm_121a -O3 -std=c++17 -shared -Xcompiler -fPIC,-w /tmp/dense_nvfp4/nemo_dense_nvfp4.cu -o "$purelib/nemo_dense_nvfp4/libnemo_dense_nvfp4.so" \
+ && rm -rf /tmp/gdp_cuda /tmp/sparse_w2 /tmp/dense_nvfp4
 COPY tuning/fp4-modules.json tuning/draft-vocab-lean.json tuning/draft-vocab-lean32k.json /tuning/
 WORKDIR /engine
 ENTRYPOINT ["python", "-m", "vllm.entrypoints.cli.main"]

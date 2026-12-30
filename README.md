@@ -1,4 +1,4 @@
-# Mistral 5 Nano Lean on One DGX Spark: 117.9 tok/s single (code), 243.0 tok/s at 4 (~60% fewer tokens)
+# Mistral 5 Nano Lean on One DGX Spark: 126.3 tok/s single (code), 243.9 tok/s at 4 (~60% fewer tokens)
 
 Mistral 5 Nano is a strong model that thinks for a long time before it answers. **Mistral 5 Nano Lean gives the same kind of answers with much less thinking**, so jobs finish sooner at the same tok/s. This is the recipe I run every day on one NVIDIA DGX Spark (GB10), with the full 1M-token context, vision, tool calling and 4 users.
 
@@ -6,7 +6,7 @@ Weights: [sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4](https://huggingface.co/sojuf
 
 **The shorter thinking comes from [detectivevoke's Mistral-5-Nano-Concise](https://huggingface.co/detectivevoke/Mistral-5-Nano-Concise).** They did the training. I blended it in at 75% strength, put it into my NVFP4 build and made it fast on the Spark.
 
-> **Update, 29 December 2026: please pull and run `./build.sh` again.** Single-user decode now reaches **117.9 tok/s on code** (`18.9 ms/step`, 114.9 tok/s on prose, up to **134.4 tok/s** on structured JSON) and **243.0 tok/s** aggregate at 4 users ([details](#fast-drafter-hybrid-suffix-and-5-expert-floor)). The retrained Lean MTP drafter (`drafter/drafter5.safetensors`, 145 MB) is now published in the Hugging Face repo too—existing users can fetch just that file with `hf download sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4 drafter/drafter5.safetensors --local-dir ~/models/NemoChonk-Nano-95B-A7B-Lean-NVFP4`.
+> **Update, 30 December 2026: please pull and run `./build.sh` again.** Three new `sm_121a` CUDA kernels (`nemo_gdp_cuda`, `nemo_sparse_w2`, and non-overlapped `nemo_dense_nvfp4`) stack on top of `moe4` v2, pushing single-user decode to **126.3 tok/s on code edits** (`18.3–18.4 ms/step`, **115.3 tok/s** code from scratch, **114.9 tok/s** prose, up to **139.2 tok/s** on structured JSON), **238.7–243.9 tok/s** aggregate at 4 users, and **101 tok/s effective** on real 31K-token multi-turn agent coding (97.1% GPU utilization in `torch.profiler`). Big thanks to [@pos-ei-don](https://github.com/pos-ei-don) for extending `moe4` to 16 tokens per step (up to 8 concurrent users)! The retrained Lean MTP drafter (`drafter/drafter5.safetensors`, 145 MB) is published in the Hugging Face repo—existing users can fetch just that file with `hf download sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4 drafter/drafter5.safetensors --local-dir ~/models/NemoChonk-Nano-95B-A7B-Lean-NVFP4`.
 
 ## Less thinking
 
@@ -33,18 +33,27 @@ I haven't run the original model on those jobs.
 
 ## Speed
 
-Peak decode tok/s on one DGX Spark (512 output tokens, temperature 0):
+Peak decode tok/s on one DGX Spark (512 output tokens):
 
 | Workload | Peak decode speed |
 | --- | ---: |
-| **One user — code (edits)** | **117.9 tok/s** (`τ = 2.23`, `18.9 ms/step`) |
+| **One user — code (edits)** | **126.3 tok/s** (`τ = 2.32`, `18.3–18.4 ms/step`) |
+| **One user — structured JSON** | **139.2 tok/s** (`τ = 2.63`, `18.97 ms/step`) |
+| **One user — code (from scratch)** | **115.3 tok/s** |
 | **One user — prose** | **114.9 tok/s** |
-| **One user — code (from scratch)** | **112.7 tok/s** |
-| **One user — structured JSON** | **134.4 tok/s** (`τ = 2.61`) |
-| **4 users, total — prose** | **243.0 tok/s** |
-| **4 users, total — code** | **233.6 tok/s** |
+| **4 users, total — prose** | **243.9 tok/s** |
+| **4 users, total — code** | **238.7 tok/s** |
+| **Real multi-turn coding agent (31K tok / 22 turns)** | **101 tok/s effective** |
 
-Measured on 29 December 2026 ([raw `moe4` v2 `checks.py bench`](results/bench-moe4v2-20261229.jsonl), [earlier NVFP4 drafter](results/bench-mtp-nvfp4-20261229.jsonl)). For one user, the first token arrives in about 0.13 s on a short prompt. Everything in this run—the `moe4` v2 kernel, the retrained Lean drafter ([`drafter/drafter5.safetensors`](https://huggingface.co/sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4/blob/main/drafter/drafter5.safetensors), 145 MB), the NVFP4 drafter + 32K Lean vocab, the 2-ahead / 1-ahead batch schedule, Hybrid GPU Suffix, and the 5-expert adaptive floor—is now included in this recipe and enabled by default in [`start.sh`](start.sh).
+Measured on 30 December 2026 on one DGX Spark (earlier `moe4` v2 baseline: [raw](results/bench-moe4v2-20261229.jsonl), [NVFP4 drafter](results/bench-mtp-nvfp4-20261229.jsonl)). For one user, the first token arrives in about 0.13 s on a short prompt. Everything in this run—`moe4` v2 (up to 16 tokens / 8 users), `nemo_gdp_cuda`, `nemo_sparse_w2`, `nemo_dense_nvfp4`, the retrained Lean drafter ([`drafter/drafter5.safetensors`](https://huggingface.co/sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4/blob/main/drafter/drafter5.safetensors), 145 MB), the NVFP4 drafter + 32K Lean vocab, the 2-ahead / 1-ahead batch schedule, Hybrid GPU Suffix, and the 5-expert adaptive floor—is included in this recipe and enabled by default in [`start.sh`](start.sh).
+
+### Custom `sm_121a` CUDA kernels (30 December 2026)
+
+Added on 30 December 2026 ([`gdp_cuda/nemo_gdp_cuda.cu`](gdp_cuda/nemo_gdp_cuda.cu), [`sparse_w2/sparse_w2.cu`](sparse_w2/sparse_w2.cu), [`dense_nvfp4/nemo_dense_nvfp4.cu`](dense_nvfp4/nemo_dense_nvfp4.cu), [`patches/gdp-cuda.diff`](patches/gdp-cuda.diff), and [`patches/nvfp4-decode-kernels.diff`](patches/nvfp4-decode-kernels.diff)):
+
+- **Fused `sm_121a` GDP decode recurrence + `RMSNormGated` (`GDP_CUDA=1`, bit-exact lossless).** Replaces FLA's 32× `RMSNormGated` (`0.46 ms → 0.031 ms`, 15× faster via a 19-register CUDA custom op with zero graph breaks) and Triton's GDP recurrence with a warp-per-row `float4` streaming kernel (`gdp_rec_w4r4`, 0 spills, 0 barriers, ~200 GB/s sustained). Cuts 32 cold-DRAM GDP layers in half (`1.26 ms → 0.62 ms` at `c1`) at bit-exact accuracy (`cos = 1.000000`, `maxdiff = 0.0000`).
+- **Sparse column-major NVFP4 `w2` kernel (`SPARSE_W2=1`, 2× lower quantization error).** Exploits `clamped_relu2` activation sparsity across all 33 `w2` layers (`4×` dense `mlp.w2` + `28×` `shared_experts.w2` + MTP layer 40; only 41% active at `M=1` and 59% at `M=3`). Streams active columns in `BATCH=4` with cached E4M3 scales (`cos = 0.9955` vs FlashInfer CUTLASS W4A4's `0.9914`) for `1 <= M <= 6`, falling back to FlashInfer CUTLASS for `M >= 7` and prefill.
+- **Non-overlapped BF16→NVFP4 `sm_121a` GEMV (`DENSE_NVFP4=1`, 2× lower quantization error).** Runs a zero-spill half-warp `128B` coalesced NVFP4 GEMV (reusing `layer.weight` in place, ~22 MB extra for unswizzled scales, `cos = 0.9955` vs `0.9911`) on the 68 non-overlapped layers (`28× routed_expert_down_proj`, `28× routed_expert_up_proj`, `6×` MTP layer 40, `6×` dense `layers.0/1`), while leaving `wqkv_gate` and `shared.w1` on FlashInfer Tensor Cores so `NEMO_OVERLAP` side-stream overlap with `nemo_moe4` stays at full efficiency.
 
 ### Fast drafter, Hybrid Suffix, and 5-expert floor
 
@@ -148,6 +157,9 @@ Everything else is the same engine: my sparse 4-bit expert kernel, an NVFP4 trun
 | `MTP_NVFP4` | `1` | quantize MTP layer 40 dense linears to NVFP4, `0` = FP8 |
 | `SUFFIX_HYBRID` | `1` | GPU Suffix speculator for greedy (`temp=0`) rows at 1–2 users, `0` = off |
 | `MTP` | `2` | 2 words ahead for 1–2 users, 1 for 3–4 users; `0` = off |
+| `GDP_CUDA` | `1` | `sm_121a` CUDA GDP decode recurrence + `RMSNormGated` (bit-exact, 2× faster GDP), `0` = Triton/FLA |
+| `SPARSE_W2` | `1` | `sm_121a` sparse column-major NVFP4 `w2` for `M <= 6`, `0` = FlashInfer CUTLASS |
+| `DENSE_NVFP4` | `1` | `sm_121a` BF16-in NVFP4 GEMV for non-overlapped layers (`M <= 6`), `0` = FlashInfer CUTLASS |
 | `TOPK` | `adaptive` | 5–10 experts per token (`TOPK_MIN=5`, `TOPK_CUM_MASS=0.87`), `full` = always 10 |
 | `TRUNK` | `nvfp4` | `mixed` or `fp8` = closer to the original, slower |
 | `PORT` / `NAME` / `MODEL_DIR` / `IMAGE` | | |
@@ -167,7 +179,7 @@ The rest are at the top of [`start.sh`](start.sh).
 - **[Mistral AI](https://mistral.ai)**, with NVIDIA, for Mistral 5 Nano and the [vLLM fork](https://github.com/mistral/Mistral5-NemoChonk-Preview).
 - **[0x666c6f](https://github.com/0x666c6f/Mistral5-NemoChonk-Preview)** for the GDP kernels, parser cache and adaptive expert count.
 - **[gitbisector](https://github.com/gitbisector)** for finding the drafter bug first and [fixing it in vLLM](https://github.com/vllm-project/vllm/pull/75718).
-- **[pos-ei-don](https://github.com/pos-ei-don)** for extending the sparse 4-bit expert kernel to 16 tokens per step (8 users) in [Mistral5-NemoChonk-Nano-NVFP4-DGX-Spark#3](https://github.com/sojufx/Mistral5-NemoChonk-Nano-NVFP4-DGX-Spark/pull/3).
+- **[pos-ei-don](https://github.com/pos-ei-don)** — huge thank you for extending the sparse 4-bit expert kernel to 16 tokens per step (up to 8 concurrent users) in [Mistral5-NemoChonk-Nano-NVFP4-DGX-Spark#3](https://github.com/sojufx/Mistral5-NemoChonk-Nano-NVFP4-DGX-Spark/pull/3)!
 - [vLLM](https://github.com/vllm-project/vllm), [FlashInfer](https://github.com/flashinfer-ai/flashinfer), [flash-linear-attention](https://github.com/fla-org/flash-linear-attention) and [Triton](https://github.com/triton-lang/triton).
 
 My patches and scripts are Apache-2.0 ([`LICENSE`](LICENSE)); third-party notices are in [`NOTICE`](NOTICE). The weights are under the Mistral 5 Ecosystem Open-Weight License. "Model as a Service" businesses, and companies with more than $1B in revenue, need a separate agreement with Mistral.

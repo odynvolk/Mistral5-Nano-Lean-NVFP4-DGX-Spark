@@ -19,5 +19,7 @@ git -C engine apply ../patches/drafter-shortcut.diff
 git -C engine apply ../patches/tuned-drafter.diff
 git -C engine apply ../patches/decode-router.diff
 git -C engine apply ../patches/mtp-fast-hybrid.diff
+git -C engine apply ../patches/gdp-cuda.diff
+git -C engine apply ../patches/nvfp4-decode-kernels.diff
 docker build ${BASE_IMAGE:+--build-arg BASE_IMAGE=$BASE_IMAGE} -t "$TAG" -f docker/Dockerfile .
 echo "built $TAG"

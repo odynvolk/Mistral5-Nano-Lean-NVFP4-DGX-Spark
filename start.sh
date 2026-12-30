@@ -26,6 +26,9 @@ FAST_DRAFT_SAMPLE=${FAST_DRAFT_SAMPLE:-1} # 1 = run Gumbel sampling on the 49K s
 SUFFIX_HYBRID=${SUFFIX_HYBRID:-1} # 1 = GPU Suffix speculator overrides greedy (temp=0) drafts when a strong match is found (num_reqs <= 2)
 AUTOTUNE=${AUTOTUNE:-1}      # 1 = time FlashInfer's kernel variants at first start and keep the fastest
 GDP_FAST=${GDP_FAST:-1}      # 1 = fused GDP decode/prefill kernels, parser cache, MTP prefill row skip
+GDP_CUDA=${GDP_CUDA:-1}      # 1 = sm_121a warp-per-row GDP decode recurrence + 19-reg RMSNormGated (bit-exact, 2x faster GDP)
+SPARSE_W2=${SPARSE_W2:-1}    # 1 = sm_121a sparse column-major NVFP4 w2 kernel for M<=6 (2x lower quant error than CUTLASS W4A4)
+DENSE_NVFP4=${DENSE_NVFP4:-1} # 1 = sm_121a BF16-in NVFP4 GEMV on non-overlapped layers for M<=6 (2x lower quant error)
 TOPK=${TOPK:-adaptive}       # adaptive = 5-10 experts per token (87% of routing weight), full = always 10
 TOPK_MIN=${TOPK_MIN:-5}
 TOPK_CUM_MASS=${TOPK_CUM_MASS:-0.87}
@@ -58,6 +61,15 @@ if [[ $GDP_FAST == 1 ]]; then
   extra+=(-e VLLM_ML5_FAST_GDP_DECODE=1 -e VLLM_ML5_GDP_DECODE_FUSE_GATES=1 -e VLLM_ML5_GDP_PREFILL_PACK_QK=1
           -e VLLM_ML5_GDP_FLA_PREFILL_CHECKPOINT=1 -e VLLM_ML5_GDP_PREFILL_FUSE=1 -e VLLM_ML5_GDP_PREFILL_ZERO_COPY=1
           -e VLLM_ML5_GDP_PREFILL_CONV_PACK=1 -e VLLM_PARSER_DROP_INFO_CACHE=1 -e VLLM_ML5_MTP_SLICE_ROWS=1)
+fi
+if [[ $GDP_CUDA == 1 ]]; then
+  extra+=(-e NEMO_GDP_CUDA=1)
+fi
+if [[ $SPARSE_W2 == 1 ]]; then
+  extra+=(-e NEMO_SPARSE_W2=1 -e "NEMO_SPARSE_W2_CUT=${NEMO_SPARSE_W2_CUT-0.001}" -e "NEMO_SPARSE_W2_MAX_M=${NEMO_SPARSE_W2_MAX_M-6}")
+fi
+if [[ $DENSE_NVFP4 == 1 ]]; then
+  extra+=(-e NEMO_DENSE_NVFP4=1 -e "NEMO_DENSE_NVFP4_MAX_M=${NEMO_DENSE_NVFP4_MAX_M-6}")
 fi
 if [[ $TOPK == adaptive ]]; then
   extra+=(-e VLLM_ML5_MOE_ADAPTIVE_TOPK=1 -e VLLM_ML5_MOE_TOPK_MIN="$TOPK_MIN" -e VLLM_ML5_MOE_TOPK_CUM_MASS="$TOPK_CUM_MASS"
