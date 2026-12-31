@@ -12,7 +12,11 @@ URL = os.environ.get("NANO_URL", "http://127.0.0.1:8000")
 
 
 def request(messages, **options):
-    payload = {"model": "nemochonk", "messages": messages, "temperature": 0}
+    payload = {
+        "model": os.environ.get("SERVED_MODEL_NAME") or "nemochonk",
+        "messages": messages,
+        "temperature": 0,
+    }
     payload.update(options)
     query = urllib.request.Request(
         URL + "/v1/chat/completions",

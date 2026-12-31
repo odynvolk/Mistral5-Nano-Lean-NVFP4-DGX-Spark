@@ -128,7 +128,7 @@ hf download sojufx/NemoChonk-Nano-95B-A7B-Lean-NVFP4 --local-dir ~/models/NemoCh
 ./start.sh      # port 8000 on localhost, model name "nemochonk"
 ```
 
-The first start takes about 5–10 minutes. Check it with `NANO_URL=http://127.0.0.1:8000 python3 eval/checks.py smoke`.
+The first start takes about 5–10 minutes. Check it with `NANO_URL=http://127.0.0.1:8000 python3 eval/checks.py smoke`. If you override `SERVED_MODEL_NAME`, pass the same value to the check.
 
 **Already running my [Mistral 5 Nano recipe](https://github.com/sojufx/Mistral5-NemoChonk-Nano-NVFP4-DGX-Spark)?** The engine is the same. You still need to run `./build.sh` here once, because the drafter's word list is new; most of it comes from Docker's cache.
 
@@ -162,7 +162,12 @@ Everything else is the same engine: my sparse 4-bit expert kernel, an NVFP4 trun
 | `DENSE_NVFP4` | `1` | `sm_121a` BF16-in NVFP4 GEMV for non-overlapped layers (`M <= 6`), `0` = FlashInfer CUTLASS |
 | `TOPK` | `adaptive` | 5–10 experts per token (`TOPK_MIN=5`, `TOPK_CUM_MASS=0.87`), `full` = always 10 |
 | `TRUNK` | `nvfp4` | `mixed` or `fp8` = closer to the original, slower |
-| `PORT` / `NAME` / `MODEL_DIR` / `IMAGE` | | |
+| `SERVED_MODEL_NAME` | `nemochonk` | model name passed to `--served-model-name` and used by `eval/checks.py` |
+| `HOST` | `127.0.0.1` | interface for the published port; `0.0.0.0` exposes all interfaces; vLLM keeps `--host 0.0.0.0` inside the container for Docker forwarding |
+| `PORT` | `8000` | host port published on `$HOST`; the container server remains on 8000 |
+| `NAME` | `nemochonk-lean` | Docker container name; use `SERVED_MODEL_NAME` to change the API model name |
+| `MODEL_DIR` | `$HOME/models/NemoChonk-Nano-95B-A7B-Lean-NVFP4` | local checkpoint directory mounted read-only as `/model` |
+| `IMAGE` | `nemochonk-spark:nvfp4` | Docker image used for serving |
 
 The rest are at the top of [`start.sh`](start.sh).
 
